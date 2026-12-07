@@ -1,6 +1,7 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
+import { reviewExportRouter } from './admin/reviewExport.js';
 import { loadConfig, type AppConfig } from './config.js';
 import {
   createGitHubApp,
@@ -214,6 +215,8 @@ export function createServer(s: Services): express.Express {
       },
     });
   });
+
+  server.use(reviewExportRouter(s.config));
 
   server.post(s.config.WEBHOOK_PATH, express.raw({ type: () => true, limit: '25mb' }), (req, res, next) => {
     handleWebhook(s, req, res).catch(next);
