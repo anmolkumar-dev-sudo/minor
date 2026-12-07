@@ -1,4 +1,4 @@
-# AI PR Reviewer (self-hosted, Gemini free tier)
+# AI PR Reviewer "self-hosted, Gemini free tier"
 
 A self-hosted GitHub App that reviews pull requests like a senior staff engineer. It looks for bugs, security holes, race conditions and cross-file breaking changes, and stays quiet about formatting.
 
