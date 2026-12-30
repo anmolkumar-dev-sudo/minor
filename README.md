@@ -173,6 +173,12 @@ On startup you should see `GitHub App authenticated`, one `Gemini model availabl
 
 ## Commands and repository customisation
 
+Reply directly to an inline bot finding with `this is a false positive` or `false positive: explain why`. The reviewer checks repository write access and saves the finding title, path, author, PR and thread identifiers, and optional reason in local SQLite. Reply with `/undismiss` in that thread to remove it. This leaves the GitHub discussion intact.
+
+Later reviews can use up to ten recent dismissals for matching file paths in the same repository, subject to prompt space. Feedback is advisory. A concrete risk can still be reported. Keep the data directory persistent across restarts and avoid putting secrets in reasons.
+
+For general chat, use `@bot chat <question>` and reply after each bot answer. An intervening human comment or `/stop` ends the exchange. In inline threads, reply directly after the bot or mention it again.
+
 | In a PR comment | Effect |
 |---|---|
 | `@bot review` | Force a **full** review of the current head, even for drafts, labelled PRs or an already-reviewed head |

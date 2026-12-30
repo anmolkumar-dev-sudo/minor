@@ -113,7 +113,7 @@ export class PullRequestReviewer {
         files: reviewable,
         fileSummaries: context.fileSummaries,
         skippedFiles: skipped,
-        blocks: context.blocks,
+        blocks: [...reviewState.memory.context(target.repoId, reviewable.map(f => f.path)), ...context.blocks],
       },
       config.MAX_PROMPT_TOKENS,
     );

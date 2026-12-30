@@ -106,7 +106,7 @@ export function registerWebhookHandlers(s: Services): void {
   // ---- @mention in an inline review thread → threaded reply
   app.webhooks.on('pull_request_review_comment.created', async ({ payload }) => {
     const { comment, pull_request: pr } = payload;
-    if (!payload.installation || replies.isOwnComment(comment.user) || !replies.mentionsBot(comment.body)) return;
+    if (!payload.installation || replies.isOwnComment(comment.user) || (!comment.in_reply_to_id && !replies.mentionsBot(comment.body))) return;
     if (!canTrigger(comment.author_association, comment.user?.login, pr.user?.login)) {
       logger.info({ user: comment.user?.login, association: comment.author_association }, 'Ignoring mention from untrusted author');
       return;
@@ -118,7 +118,7 @@ export function registerWebhookHandlers(s: Services): void {
   // ---- @mention in the PR conversation → command or answer
   app.webhooks.on('issue_comment.created', async ({ payload }) => {
     const { issue, comment } = payload;
-    if (!payload.installation || !issue.pull_request || replies.isOwnComment(comment.user) || !replies.mentionsBot(comment.body)) return;
+    if (!payload.installation || !issue.pull_request || replies.isOwnComment(comment.user)) return;
     if (!canTrigger(comment.author_association, comment.user?.login, issue.user?.login)) {
       logger.info({ user: comment.user?.login, association: comment.author_association }, 'Ignoring mention from untrusted author');
       return;
@@ -323,7 +323,7 @@ async function main(): Promise<void> {
     identity,
     logger: logger.child({ mod: 'reviewer' }),
   });
-  const replies = new ReplyHandler({ config, app, store, gemini, assembler, identity, logger: logger.child({ mod: 'replies' }) });
+  const replies = new ReplyHandler({ memory: reviewState.memory, config, app, store, gemini, assembler, identity, logger: logger.child({ mod: 'replies' }) });
   const queue = new JobQueue(config.JOB_CONCURRENCY, logger.child({ mod: 'queue' }));
 
   const services: Services = { config, logger, app, identity, store, reviewState, gemini, indexer, reviewer, replies, queue, vecEnabled };
