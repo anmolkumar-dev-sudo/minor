@@ -96,6 +96,18 @@ CREATE TABLE IF NOT EXISTS chunks (
 CREATE INDEX IF NOT EXISTS idx_chunks_file ON chunks(file_id);
 CREATE INDEX IF NOT EXISTS idx_chunks_pending ON chunks(repo_id) WHERE embedding IS NULL;
 
+CREATE TABLE IF NOT EXISTS dismissed_findings (
+  repo_id INTEGER NOT NULL,
+  pr INTEGER NOT NULL,
+  root_id INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  finding TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  author TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (repo_id, root_id)
+);
+
 CREATE TABLE IF NOT EXISTS pr_reviews (
   repo_id           INTEGER NOT NULL,
   pr_number         INTEGER NOT NULL,

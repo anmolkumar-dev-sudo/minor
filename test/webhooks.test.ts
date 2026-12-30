@@ -39,7 +39,7 @@ describe('webhook server + event router', () => {
       },
       stats: () => ({ running: 0, pending: 0, keys: [] }),
     } as unknown as JobQueue;
-    const replies = new ReplyHandler({ config, app, store, gemini, assembler: {} as never, identity, logger: silentLogger });
+    const replies = new ReplyHandler({ memory: new ReviewStateStore(db).memory, config, app, store, gemini, assembler: {} as never, identity, logger: silentLogger });
     const services: Services = {
       config,
       logger: silentLogger,
@@ -101,7 +101,8 @@ describe('webhook server + event router', () => {
     await send('issue_comment', { action: 'created', installation, repository, issue, comment: { id: 3, body: '@ai-reviewer review', user: { login: 'drive-by' }, author_association: 'NONE' } });
     await send('issue_comment', { action: 'created', installation, repository, issue, comment: { id: 4, body: '@ai-reviewer review', user: { login: 'ai-reviewer[bot]' }, author_association: 'NONE' } });
     await send('issue_comment', { action: 'created', installation, repository, issue, comment: { id: 5, body: 'email me at x@ai-reviewer.com', user: { login: 'maintainer' }, author_association: 'MEMBER' } });
-    expect(enqueued).toEqual(['pr:42#7|review', 'reply:42#7|conversation-reply']);
+    // Trusted untagged comments are checked against GitHub history inside the job.
+    expect(enqueued).toEqual(['pr:42#7|review', 'reply:42#7|conversation-reply', 'reply:42#7|conversation-reply']);
   });
 
   it('protects the admin API with a bearer token', async () => {

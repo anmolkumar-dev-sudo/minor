@@ -1,3 +1,4 @@
+import type { DismissalMemory } from './dismissalMemory.js';
 import type { AppConfig } from '../config.js';
 import { getFileContent, type BotIdentity, type GitHubApp, type InstallationOctokit, type RepoTarget } from '../github/app.js';
 import { enclosingSymbol, extractSymbols } from '../indexer/symbolExtractor.js';
@@ -37,6 +38,7 @@ const QUOTA_REPLY =
   "⏳ I can't answer right now: today's Gemini free-tier quota is exhausted. Quotas reset at midnight Pacific time — please mention me again after that.";
 
 export interface ReplyDeps {
+  memory: DismissalMemory;
   config: AppConfig;
   app: GitHubApp;
   store: VectorStore;
@@ -49,11 +51,13 @@ export interface ReplyDeps {
 /** Answers @mentions in review threads (inline) and in the PR conversation. */
 export class ReplyHandler {
   private readonly mentionRe: RegExp;
+  private readonly chatRe: RegExp;
   private readonly commandRe: RegExp;
 
   constructor(private readonly deps: ReplyDeps) {
     const handle = escapeRegExp(deps.identity.handle);
     this.mentionRe = new RegExp(`(^|[^\\w@/-])@${handle}(?![\\w-])`, 'i');
+    this.chatRe = new RegExp(`^@${handle}\\s+chat\\b`, 'i');
     this.commandRe = new RegExp(`@${handle}\\s+(full[- ]review|re-?review|review|re-?index|index|help)\\b[\\s.!]*$`, 'i');
   }
 
@@ -61,10 +65,21 @@ export class ReplyHandler {
     return !!body && this.mentionRe.test(body);
   }
 
+  /** Only continue a direct exchange, never jump into a human conversation. */
+  shouldContinue(body: string, login: string, previous?: { user?: { login: string } | null; body?: string }, inline = false): boolean {
+    if (this.mentionsBot(body)) return true;
+    if (previous?.user?.login !== this.deps.identity.login || /(^|\s)@[\w-]+|^\s*\/?stop[.!]?\s*$/i.test(body)) return false;
+    return inline || !!previous.body?.endsWith(this.chatMarker(login));
+  }
+
+  private chatMarker(login: string): string {
+    return '<!-- reviewer-chat:' + login + ' -->';
+  }
+
   /** Recognises `@bot review`, `@bot index`, `@bot help` (the command must end the comment). */
   parseCommand(body: string): BotCommand | null {
     const m = this.commandRe.exec(body.trim());
-    if (!m) return null;
+    if (!m || !this.mentionsBot(body)) return null;
     const word = m[1]!.toLowerCase();
     if (word.includes('index')) return 'index';
     if (word === 'help') return 'help';
@@ -72,7 +87,14 @@ export class ReplyHandler {
   }
 
   isOwnComment(user: { login: string; type?: string } | null | undefined): boolean {
-    return !user || user.login === this.deps.identity.login || user.login.toLowerCase().endsWith('[bot]');
+    return !user || user.type === 'Bot' || user.login === this.deps.identity.login || user.login.toLowerCase().endsWith('[bot]');
+  }
+
+  private feedback(body: string) {
+    const text = body.trim().replace(this.mentionRe, ' ').trim();
+    if (/^\/?(?:undo dismissal|undismiss|forget dismissal)[.!]?$/i.test(text)) return { undo: true, reason: '' };
+    const match = /^(?:\/?dismiss|(?:(?:this|that|it) is )?(?:a )?(?:false|flase)[ -]positive)(?:[.!]?|(?:[,:.-]\s+|\s+because\s+)([\s\S]+))$/i.exec(text);
+    return match ? { undo: false, reason: truncate(match[1] ?? '', 500) } : null;
   }
 
   /** Reply inside an inline review thread (pull_request_review_comment.created). */
@@ -81,18 +103,53 @@ export class ReplyHandler {
     const logger = this.deps.logger.child({ repo: target.fullName, pr: pr.number, comment: comment.id });
     const octokit = await app.getInstallationOctokit(target.installationId);
     const { owner, repo } = target;
+    const rootId = comment.in_reply_to_id ?? comment.id;
+    const all = await octokit.paginate(octokit.rest.pulls.listReviewComments, { owner, repo, pull_number: pr.number, per_page: 100 });
+    const history = all
+      .filter((c) => c.id < comment.id && (c.id === rootId || c.in_reply_to_id === rootId))
+      .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    const feedback = this.feedback(comment.body);
+    const root = history.find(c => c.id === rootId);
+    if (feedback && comment.user && root?.user?.login === identity.login) {
+      const username = comment.user.login;
+      const reply = (body: string) => octokit.rest.pulls.createReplyForReviewComment({
+        owner, repo, pull_number: pr.number, comment_id: rootId, body,
+      });
+      const access = await octokit.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username })
+        .then(r => r.data.permission).catch(() => null);
+      if (!access || !['admin', 'maintain', 'write'].includes(access)) {
+        await reply('I could not verify write access to this repository. No dismissal memory was changed.');
+        return;
+      }
+      let response: string;
+      try {
+        if (feedback.undo) {
+          response = this.deps.memory.forget(target.repoId, rootId)
+            ? 'Removed this finding from dismissal memory.' : 'There was no saved dismissal for this finding.';
+        } else {
+          this.deps.memory.save({
+            repoId: target.repoId, pr: pr.number, rootId, path: root.path,
+            finding: truncate(root.body.split('\n')[0] ?? '', 300),
+            reason: feedback.reason, author: username,
+          });
+          response = 'Okay, noted. I saved this finding as a false positive in this repository’s dismissal memory. I’ll consider it when reviewing this file again. Reply with `/undismiss` to undo.';
+        }
+      } catch (err) {
+        logger.error({ err }, 'Could not update dismissal memory');
+        response = 'I could not update dismissal memory. Please try again.';
+      }
+      await reply(response);
+      return;
+    }
+    if (!this.shouldContinue(comment.body, comment.user?.login ?? '', history.at(-1), true)) return;
     await octokit.rest.reactions
       .createForPullRequestReviewComment({ owner, repo, comment_id: comment.id, content: 'eyes' })
       .catch(() => undefined);
 
-    const rootId = comment.in_reply_to_id ?? comment.id;
-    const all = await octokit.paginate(octokit.rest.pulls.listReviewComments, { owner, repo, pull_number: pr.number, per_page: 100 });
-    const thread = all
-      .filter((c) => c.id === rootId || c.in_reply_to_id === rootId)
-      .sort((a, b) => a.created_at.localeCompare(b.created_at))
-      .slice(-20)
+    // Preserve the original finding even in a long exchange.
+    const thread = (history.length > 20 ? [history[0]!, ...history.slice(-19)] : history)
       .map((c) => ({ author: c.user?.login ?? 'unknown', body: truncate(c.body, 4000), isBot: c.user?.login === identity.login }));
-    if (thread.length === 0) thread.push({ author: comment.user?.login ?? 'unknown', body: comment.body, isBot: false });
+
 
     const line = comment.line ?? comment.original_line ?? null;
     const indexReady = !!store.getRepo(target.repoId)?.indexed_sha;
@@ -129,15 +186,26 @@ export class ReplyHandler {
 
   /** Reply in the PR conversation (issue_comment.created on a pull request). */
   async replyInConversation(target: RepoTarget, prNumber: number, comment: { id: number; body: string; user: { login: string } | null }): Promise<void> {
+    if (/^\s*\/?stop[.!]?\s*$/i.test(comment.body)) return;
     const { app, store, identity, assembler } = this.deps;
     const logger = this.deps.logger.child({ repo: target.fullName, pr: prNumber, comment: comment.id });
     const octokit = await app.getInstallationOctokit(target.installationId);
     const { owner, repo } = target;
+    if (this.mentionsBot(comment.body) && this.feedback(comment.body)) {
+      await octokit.rest.issues.createComment({ owner, repo, issue_number: prNumber,
+        body: 'Please reply directly to the inline AI finding so I know which one to remember. No memory was changed.' });
+      return;
+    }
+    const login = comment.user?.login ?? '';
+    const issueComments = (await octokit.paginate(octokit.rest.issues.listComments, { owner, repo, issue_number: prNumber, per_page: 100 }))
+      .filter(c => c.id < comment.id).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    if (!this.shouldContinue(comment.body, login, issueComments.at(-1))) return;
+    const chat = this.chatRe.test(comment.body.trim()) || issueComments.at(-1)?.user?.login === identity.login &&
+      issueComments.at(-1)?.body?.endsWith(this.chatMarker(login));
     await octokit.rest.reactions.createForIssueComment({ owner, repo, comment_id: comment.id, content: 'eyes' }).catch(() => undefined);
 
     const { data: pr } = await octokit.rest.pulls.get({ owner, repo, pull_number: prNumber });
-    const [issueComments, reviews, files] = await Promise.all([
-      octokit.paginate(octokit.rest.issues.listComments, { owner, repo, issue_number: prNumber, per_page: 100 }),
+    const [reviews, files] = await Promise.all([
       octokit.paginate(octokit.rest.pulls.listReviews, { owner, repo, pull_number: prNumber, per_page: 100 }),
       octokit.paginate(octokit.rest.pulls.listFiles, { owner, repo, pull_number: prNumber, per_page: 100 }),
     ]);
@@ -176,7 +244,8 @@ export class ReplyHandler {
       rulebook: rulebook ? truncate(rulebook.content, 8000) : undefined,
       contextBlocks,
     });
-    const body = await this.generate(prompt, logger);
+    const answer = await this.generate(prompt, logger);
+    const body = chat ? answer + '\n\n_Reply here to continue, or type /stop to end chat._\n' + this.chatMarker(login) : answer;
     await octokit.rest.issues.createComment({ owner, repo, issue_number: prNumber, body: `> ${truncate(comment.body.split('\n')[0] ?? '', 200)}\n\n${body}` });
     logger.info('Replied in PR conversation');
   }
@@ -186,6 +255,8 @@ export class ReplyHandler {
     const h = this.deps.identity.handle;
     const body = [
       '**AI reviewer — commands**',
+      '- @' + h + ' chat <question> starts a conversation. Type /stop to end it.',
+      '- Reply to my inline finding with `false positive: reason` to remember it, or `/undismiss` to forget it (write access required).',
       '',
       `- \`@${h} review\`: run a full review of the current head commit`,
       `- \`@${h} index\`: re-index the repository's default branch`,

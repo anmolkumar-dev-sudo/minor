@@ -1,3 +1,4 @@
+import { DismissalMemory } from './dismissalMemory.js';
 import type { DB } from '../storage/database.js';
 
 export interface ReviewStateRow {
@@ -8,7 +9,11 @@ export interface ReviewStateRow {
 
 /** Tracks the last reviewed head SHA per PR so `synchronize` events review only new commits. */
 export class ReviewStateStore {
-  constructor(private readonly db: DB) {}
+  readonly memory: DismissalMemory;
+
+  constructor(private readonly db: DB) {
+    this.memory = new DismissalMemory(db);
+  }
 
   get(repoId: number, prNumber: number): ReviewStateRow | undefined {
     const row = this.db
